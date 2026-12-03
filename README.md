@@ -1,133 +1,93 @@
-# VR-POLICE — Multilingual Toxicity Analysis for Social-VR Voice Chat
+# VR-POLICE: Toxicity Analysis and Monitoring for Social-VR Voice Chat
 
-**VR-POLICE** is a research/analytics pipeline that turns **voice-to-text transcripts from social VR** into **actionable safety insights**: toxicity rates, cross-language comparisons, and visuals that help designers and moderation teams make better decisions.
+[![tests](https://github.com/qifanzhang2/VR-police-multilingual-toxicity-analysis/actions/workflows/tests.yml/badge.svg)](https://github.com/qifanzhang2/VR-police-multilingual-toxicity-analysis/actions/workflows/tests.yml)
 
-> 🎯 Goal: *automate detection, measurement, and visual reporting of toxic behavior in social‑VR voice chat so designers can make data‑driven safety decisions.*
+An async pipeline that scores speech-to-text transcripts from social-VR voice chat with a toxicity model, reports per-language toxicity and the words most associated with toxic speech, and raises alerts when a voice room turns toxic. Started at the UCSB Security Lab & ACTION Institute (Apr–Aug 2024).
 
+The repository has two versions:
 
----
+- **V1 research scripts** (`Open_transcript.py`, `Text_calculation.py`, `Analysis_response.py`): the lab study below.
+- **`vrpolice` package** (current): a streaming pipeline with a dedicated toxicity model and per-room alerts, built as the foundation for proactive moderation.
 
-## What you get
+## Lab study results (V1, one hour of voice data)
 
-- **Cross-lingual toxicity analytics** (per-language counts/rates + comparisons)
-- **Sentiment + keyword signals** to triangulate “what’s happening” beyond a single score
-- **Plots / summaries** suitable for quick stakeholder review
-- A workflow designed for **messy, real-world transcripts** (noise, accents, code-switching, short utterances)
+- **5 languages:** Arabic, English, Norwegian, Polish, Portuguese. Transcripts were translated into English before analysis.
+- **English:** 1,659 of 3,445 segments flagged (48%). V1 used a *sentiment* model as a toxicity proxy, which overstates toxicity because negative sentiment is broader than toxic speech.
+- **LLM reliability:** ChatGPT extracted the top toxic words from the statistics. Over 20 identical runs, 15 (75%) returned valid JSON, all 15 matched locally computed frequencies, and 14 of 15 (93%) agreed on the top English words.
 
----
+Those two weak points, the sentiment proxy and an LLM step that had to be checked every time, are what the current version replaces.
 
-## Repo structure
+## What changed
+
+| | V1 | Current |
+|---|---|---|
+| Classifier | Sentiment model as a proxy | Toxicity model `unitary/toxic-bert` (multi-label; the "toxic" score is used) |
+| Toxic words | Picked by ChatGPT, checked by hand | Computed locally: words ranked by how much more often they appear in toxic than non-toxic segments |
+| Processing | Read everything, then classify | Reader and classifier run concurrently through a bounded queue; results update running counters |
+| Live input | Not possible | `--follow` keeps reading a JSONL file as new lines are appended |
+| Alerts | None | Per-room toxic bursts and single severe segments, with a cooldown |
+| Failure handling | A bad file or long text could crash or hang a run | Bad lines and corrupt files are skipped; long text is truncated; the consumer is always released |
+
+## How it works
 
 ```text
-.
-├── Open_transcript.py        # load / parse transcript exports into analysis-ready text segments
-├── Text_calculation.py       # compute toxicity/sentiment + aggregate metrics (by language, etc.)
-├── Analysis_response.py      # post-process results into visuals / summaries
-└── README.md
+source ─► bounded queue ─► consume: batch ─► model ─► Stats         (per-language rates, word counts)
+(JSONL,     (max 100;       (32 segments or  (in a     └► AlertMonitor (last 60 s per room)
+ pickles)    backpressure)   0.5 s, whichever  worker
+                             comes first)      thread)
 ```
 
----
+- **Producer and consumer.** `produce` puts segments on the queue; `consume` takes them off and scores them, so reading and inference overlap. `produce` sends a final `None` from a `finally` block, so the consumer stops even if the source fails.
+- **Timed batching.** A batch is scored when it reaches 32 segments, or 0.5 s after the first segment arrived. Full batches keep the model efficient; the timer keeps a slow live feed from waiting.
+- **Running statistics.** Each scored segment updates per-language counters and word counts, so memory does not grow with the length of the stream.
+- **Toxic words without an LLM.** For each word, the ratio of its share among toxic-segment words to its share among non-toxic-segment words (with +1 smoothing). Common chat words have a ratio near 1; words that mostly appear in toxic speech rank first.
+- **Alerts.** Each room keeps its last 60 seconds of segments. A **toxic burst** fires when at least half of them are toxic, once there are at least 5. A **severe segment** fires immediately for a score of 0.9 or more. Each kind is muted for 60 seconds per room after it fires. Rooms use their own clocks.
 
-## Quickstart
+## Run it
 
-### 1) Create an environment
 ```bash
-python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
-python -m pip install -U pip
+pip install -r requirements.txt
+python -m vrpolice --jsonl examples/sample_transcripts.jsonl
 ```
 
-### 2) Install dependencies
-This project uses common Python NLP + data tooling (e.g., `pandas`, `numpy`, `matplotlib`, `transformers`, `torch`, and optionally `spacy`).
+The first run downloads the toxicity model. Results go to `outputs/`: `summary.json`, `alerts.json`, and `top_toxic_words.png`.
 
-If you already have a working ML/NLP environment, start with:
+`examples/sample_transcripts.jsonl` contains **made-up** lines for demonstration: `room1` is a calm conversation and `room2` turns into a burst of insults, so an alert should fire only for `room2`. The lab's voice data is not included because it contains personal information.
+
+Other inputs:
+
 ```bash
-pip install pandas numpy matplotlib scikit-learn transformers torch
+python -m vrpolice --jsonl live.jsonl --follow                       # watch a growing file; Ctrl+C saves results so far
+python -m vrpolice --pickle-dir data/capture_20240621_015237/voice   # the lab's capture format
+python -m vrpolice --help                                            # thresholds, window, model
 ```
 
-> If a script errors due to a missing library, install it and re-run.  
-> (A future improvement is adding a pinned `requirements.txt` for one-command installs.)
+## Tests
 
-### 3) Run the pipeline
-This repo is organized around three scripts. A typical workflow looks like:
-
-1) **Parse transcripts → clean segments**
 ```bash
-python Open_transcript.py
+pip install -r requirements-dev.txt
+pytest
 ```
 
-2) **Compute metrics (toxicity/sentiment) + aggregates**
-```bash
-python Text_calculation.py
+The tests use a fake keyword-based model, so they run in under a second without downloading anything, and GitHub Actions runs them on Python 3.10 to 3.12 on every push. They cover per-language counts, batch limits, timed flushing for slow sources, empty segments, recovery when the source fails, burst and severe alerts, window eviction, cooldown, room isolation, word ranking, follow mode, and corrupt input files.
+
+## Repository structure
+
+```text
+vrpolice/
+├── models.py       Segment, ScoredSegment, Alert
+├── sources.py      read_jsonl (with follow mode), read_pickle_dir
+├── classifier.py   ToxicityModel (Hugging Face) and label-to-score selection
+├── analysis.py     Stats (rates, word ranking) and AlertMonitor (sliding windows)
+├── pipeline.py     produce, consume, run_pipeline
+└── __main__.py     command line and output files
+tests/              pipeline, analysis, and source tests
+examples/           made-up sample transcripts
 ```
 
-3) **Generate visuals / summaries**
-```bash
-python Analysis_response.py
-```
+## Limitations and next steps
 
-If any script supports CLI flags, you can discover them via:
-```bash
-python <script>.py --help
-```
-
-If a script uses hard-coded file paths (common for research prototypes), open it and update the input/output paths at the top.
-
----
-
-## Inputs & outputs (recommended conventions)
-
-Because transcript export formats vary by platform, VR-POLICE works best when you normalize into a simple table of text segments.
-
-### Suggested input schema (segments)
-| field | description |
-|------|-------------|
-| `segment_id` | unique id |
-| `timestamp` | event time (or start time) |
-| `speaker_id` | anonymized speaker identifier |
-| `text` | transcript text for the segment |
-| `language` | language code (e.g., `en`, `pt`, `fa`, `ar`) |
-
-### Typical outputs
-- **Per-language summary**: total segments, toxic segments, toxicity rate
-- **Top toxic / sentiment-bearing words** (optional, language-dependent)
-- **Plots**: bar charts for toxicity rate by language, frequency charts, etc.
-- **JSON artifacts**: structured results suitable for downstream reporting
-
----
-
-## Method notes (how to interpret results)
-
-Toxicity detection is a *measurement problem*, not a truth oracle.
-
-- Short utterances can be ambiguous (sarcasm, reclaimed slurs, friendly banter).
-- Cross-cultural language can be especially tricky: direct translation ≠ equivalent harm.
-- Always treat outputs as **signals for investigation**, not automatic judgments about people.
-
-A practical way to use this tool:
-1. Look at **language-level shifts** (spikes, drift, hotspots).
-2. Drill into **examples** for context and labeling errors.
-3. Use insights to refine **policy, prompts, training data, or moderation UX**.
-
----
-
-## Privacy & safety
-
-Voice-to-text transcripts can contain sensitive personal data.
-
-- Prefer **anonymized speaker IDs**
-- Avoid committing raw transcripts to GitHub
-- Store outputs securely and limit access
-- If you use LLMs for summarization, assume the text may be sensitive and follow your org’s data policy
-
----
-
-## Roadmap (good next upgrades)
-
-- Add `requirements.txt` + `Makefile` for one-command setup
-- Standardize I/O with a `data/` and `outputs/` folder convention
-- Add unit tests for transcript parsing (the messiest part of the pipeline)
-- Add calibration / abstention options to reduce false positives
-- Add a small sample dataset + expected output to enable quick verification
-
----
+- The model is English-only and relies on translated transcripts; a multilingual model on the original speech would avoid translation effects.
+- Thresholds are defaults, not tuned on labeled data.
+- Alerts are logged and saved to a file; a live deployment would send them to moderators.
+- Results of the current model on the lab data have not been reported.
