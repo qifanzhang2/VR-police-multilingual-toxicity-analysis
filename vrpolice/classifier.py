@@ -17,6 +17,7 @@ class ToxicityModel:
         self.batch_size = batch_size
         self.pipe = pipeline("text-classification", model=model_name, top_k=None,
                              function_to_apply="sigmoid")
+        
 
     def score(self, texts):
         outputs = self.pipe(texts, batch_size=self.batch_size, truncation=True)  # long text is cut, not a crash

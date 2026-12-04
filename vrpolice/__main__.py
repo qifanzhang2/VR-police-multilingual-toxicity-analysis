@@ -57,7 +57,7 @@ def main():
     p.add_argument("--follow", action="store_true", help="keep reading new lines from --jsonl")
     p.add_argument("--output", default="outputs")
     p.add_argument("--model", default=DEFAULT_MODEL)
-    p.add_argument("--threshold", type=float, default=0.5, help="score at which a segment counts as toxic")
+    p.add_argument("--threshold", type=float, default=0.2, help="score at which a segment counts as toxic")
     p.add_argument("--window", type=float, default=60.0, help="alert window in seconds")
     p.add_argument("--rate-threshold", type=float, default=0.5, help="toxic share of a window that raises an alert")
     p.add_argument("--min-segments", type=int, default=5, help="segments needed in a window before alerting")
