@@ -90,6 +90,23 @@ source ─► bounded queue ─► consume: batch ─► model ─► Stats     
 - **Toxic words without an LLM.** For each word, the ratio of its share among toxic-segment words to its share among non-toxic-segment words (with +1 smoothing). Common chat words have a ratio near 1; words that mostly appear in toxic speech rank first.
 - **Alerts.** Each room keeps its last 60 seconds of segments. A **toxic burst** fires when at least half of them are toxic, once there are at least 5. A **severe segment** fires immediately for a score of 0.9 or more. Each kind is muted for 60 seconds per room after it fires. Rooms use their own clocks.
 
+## Performance
+
+`benchmarks/batch_size.py` measures how many segments per second the toxicity model scores at different batch sizes, using comments from the Civil Comments test split. Model loading is excluded by a warm-up pass.
+
+```bash
+python benchmarks/batch_size.py                              # 2,000 comments; batch sizes 1, 8, 32
+python benchmarks/batch_size.py --n 500 --batch-sizes 4 16   # custom
+```
+
+| Batch size | Time (s) | Segments/s |
+|---|---|---|
+| 1 | 19.9 | 100.5 |
+| 8 | 13.8 | 144.9 |
+| 32 | 13.6 | 146.6 |
+
+Result of `python benchmarks/batch_size.py` (2,000 comments, default options), run on 2026-12-17 on an Apple M3 Max. The script does not set a device; transformers selected the Apple GPU (`mps:0`) automatically, which was checked by printing `pipe.device`. Throughput rises from batch size 1 to 8 and is about the same at 32, so the pipeline's batch size of 32 gives up nothing in throughput.
+
 ## Run it
 
 ```bash
@@ -130,7 +147,8 @@ vrpolice/
 ├── pipeline.py     produce, consume, run_pipeline
 ├── evaluate.py     sentiment vs. toxicity comparison on Civil Comments
 └── __main__.py     command line and output files
-tests/              pipeline, analysis, source, and evaluation tests
+tests/              pipeline, analysis, source, evaluation, and benchmark-option tests
+benchmarks/         batch-size throughput benchmark
 examples/           made-up sample transcripts
 research_v1/        V1 research scripts behind the lab study results
 ```
